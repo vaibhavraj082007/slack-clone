@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../supabaseClient'
-import { formatChannelLabel, normalizeChannelName } from '../utils/channels'
-import Chat from './Chat.jsx'
+import { normalizeChannelName } from '../utils/channels'
+import Chat, { displayName } from './Chat.jsx'
 import Avatar from './Avatar.jsx'
 import SettingsModal from './SettingsModal.jsx'
 import Toast from './Toast.jsx'
@@ -33,6 +33,7 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
   }, [])
 
   const myProfile = profiles[me.id]
+  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '')
 
   const loadAll = useCallback(async () => {
     setLoadingWorkspace(true)
@@ -229,7 +230,12 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
   const memberProfiles = members.map(id => profiles[id]).filter(Boolean)
   const canInvite = !!active && !!active.is_private && !active.is_dm && (active.id in memberships)
 
-  const label = useCallback(c => formatChannelLabel(c, me.id, profiles), [me.id, profiles])
+  const label = useCallback(c => {
+    if (!c) return ''
+    if (!c.is_dm) return displayName(c)
+    const otherId = String(c.name || '').split('_').find(id => id !== me.id)
+    return profiles[otherId]?.username || 'Direct message'
+  }, [me.id, profiles])
 
   const switchResults = useMemo(() => {
     const q = switchQ.toLowerCase()
@@ -245,13 +251,18 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
           <span>💬 Slackly</span>
           <button className="icon-btn" onClick={toggleTheme} title="Toggle theme">{theme === 'dark' ? '☀️' : '🌙'}</button>
         </div>
-        <button className="switch-btn" onClick={() => { setSwitcher(true); setSwitchQ('') }}>
-          Jump to… <kbd>Ctrl K</kbd>
+        <button
+          className="switch-btn"
+          onClick={() => { setSwitcher(true); setSwitchQ('') }}
+          title="Quick search. Press ⌘K (Mac) or Ctrl+K (Windows) from anywhere"
+        >
+          <span className="switch-label"><span className="switch-icon" aria-hidden="true">🔍</span> Search chats and people</span>
+          <kbd>{isMac ? '⌘K' : 'Ctrl K'}</kbd>
         </button>
 
         <div className="section-head">
-          <span>Channels</span>
-          <button className="icon-btn" onClick={() => setShowNew(s => !s)} title="New channel">＋</button>
+          <span>Group chats</span>
+          <button className="icon-btn" onClick={() => setShowNew(s => !s)} title="Create a new group chat">＋</button>
         </div>
         {showNew && (
           <form className="new-channel" onSubmit={createChannel}>
@@ -265,13 +276,13 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
         <nav>
           {publicChannels.map(c => (
             <button key={c.id} className={'nav-item' + (c.id === activeId ? ' active' : '') + (unread[c.id] ? ' bold' : '')} onClick={() => openChannel(c)}>
-              <span>{c.is_private ? '🔒' : '#'} {c.name}</span>
+              <span>{c.is_private ? '🔒' : '👥'} {displayName(c)}</span>
               {unread[c.id] > 0 && <span className="badge">{unread[c.id]}</span>}
             </button>
           ))}
         </nav>
 
-        <div className="section-head"><span>Direct messages</span></div>
+        <div className="section-head"><span>Private chats</span></div>
         <nav>
           {dms.map(c => {
             const otherId = c.name.split('_').find(id => id !== me.id)
@@ -284,7 +295,7 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
           })}
         </nav>
 
-        <div className="section-head"><span>People</span></div>
+        <div className="section-head"><span>Team members</span></div>
         <nav className="people">
           {otherUsers.map(u => (
             <button key={u.id} className="nav-item" onClick={() => startDM(u.id)} title="Send a direct message">
@@ -307,7 +318,7 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
         <button className="hamburger icon-btn" onClick={() => setSidebarOpen(o => !o)}>☰</button>
         {active ? (
           <Chat key={active.id} channel={active} title={label(active)} me={me} profiles={profiles} online={online}
-                members={memberProfiles} canInvite={canInvite} onInvite={inviteUser} onLeave={leaveChannel}
+                channels={channels} members={memberProfiles} canInvite={canInvite} onInvite={inviteUser} onLeave={leaveChannel}
                 onNotify={showToast}
                 onOpenChannel={id => { const c = channels.find(x => x.id === id); if (c) openChannel(c) }} />
         ) : loadError ? (
@@ -335,7 +346,7 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
               onKeyDown={e => { if (e.key === 'Enter' && switchResults[0]) { openChannel(switchResults[0]); setSwitcher(false) } }} />
             {switchResults.map(c => (
               <button key={c.id} className="nav-item" onClick={() => { openChannel(c); setSwitcher(false) }}>
-                <span>{c.is_private && !c.is_dm ? '🔒 ' : ''}{label(c)}</span>
+                <span>{c.is_dm ? '@ ' : (c.is_private ? '🔒 ' : '👥 ')}{label(c)}</span>
               </button>
             ))}
           </div>

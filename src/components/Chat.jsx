@@ -5,6 +5,12 @@ import Avatar from './Avatar.jsx'
 import DateSeparator, { sameDay } from './DateSeparator.jsx'
 import Toast from './Toast.jsx'
 
+export function displayName(channel) {
+  const raw = typeof channel === 'string' ? channel : channel?.name
+  if (!raw) return ''
+  return raw.charAt(0).toUpperCase() + raw.slice(1)
+}
+
 const EMOJIS = ['👍', '❤️', '😂', '🎉', '👀', '🚀']
 const FIVE_MIN_MS = 5 * 60 * 1000
 const fmtTime = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -92,7 +98,7 @@ function Message({ m, inThread = false, grouped: isGrouped = false, ctx }) {
   )
 }
 
-export default function Chat({ channel, title, me, profiles, online, onOpenChannel, onNotify, members = [], canInvite = false, onInvite, onLeave }) {
+export default function Chat({ channel, title, me, profiles, online, channels = [], onOpenChannel, onNotify, members = [], canInvite = false, onInvite, onLeave }) {
   const [messages, setMessages] = useState([])
   const [reactions, setReactions] = useState([])
   const [text, setText] = useState('')
@@ -357,6 +363,8 @@ export default function Chat({ channel, title, me, profiles, online, onOpenChann
 
   const dmOtherId = channel.is_dm ? String(channel.name || '').split('_').find(id => id !== me.id) : null
   const onlineCount = members.filter(p => online.has(p.id)).length
+  const channelsById = useMemo(() => Object.fromEntries(channels.map(c => [c.id, c])), [channels])
+  const chatTitle = channel.is_dm ? (profiles[dmOtherId]?.username || 'Direct message') : displayName(channel)
 
   const msgCtx = {
     me, profiles, reactions, repliesOf,
@@ -370,9 +378,9 @@ export default function Chat({ channel, title, me, profiles, online, onOpenChann
         <header className="chat-head">
           <div className="head-left">
             <h2>
-              {channel.is_private && !channel.is_dm ? '🔒 ' : ''}
+              {channel.is_private && !channel.is_dm ? '🔒 ' : (!channel.is_dm ? '👥 ' : '')}
               {channel.is_dm && <i className={'dot' + (online.has(dmOtherId) ? ' on' : '')} title={online.has(dmOtherId) ? 'Online' : 'Offline'} />}
-              {title}
+              {chatTitle}
             </h2>
             <button className="chip" title={channel.is_dm ? 'Channel members' : `${onlineCount} online · ${members.length} members`} onClick={() => setShowMembers(s => !s)}>
               {!channel.is_dm && <i className={'dot' + (onlineCount > 0 ? ' on' : '')} />}👥 {members.length}
@@ -381,8 +389,8 @@ export default function Chat({ channel, title, me, profiles, online, onOpenChann
               <button className="chip" onClick={() => { setShowMembers(true); setTimeout(() => inviteRef.current?.focus(), 0) }}>＋ Invite</button>
             )}
             {!channel.is_dm && members.some(m => m.id === me.id) && <button className="chip" onClick={onLeave}>Leave</button>}
-            <button className="chip accent" disabled={summaryLoading} onClick={summarize}>
-              {summaryLoading ? '✨ Summarizing…' : '✨ Summarize'}
+            <button className="chip accent" disabled={summaryLoading} onClick={summarize} title="Get a short AI summary of recent messages">
+              {summaryLoading ? '✨ Summarizing…' : '✨ Summarize chat'}
             </button>
           </div>
           <form onSubmit={search} className="search">
@@ -418,18 +426,28 @@ export default function Chat({ channel, title, me, profiles, online, onOpenChann
         {results ? (
           <div className="messages">
             <div className="search-head">{results.length} result{results.length === 1 ? '' : 's'} for “{searchQ}” <button className="chip" onClick={() => { setResults(null); setSearchQ('') }}>Clear</button></div>
-            {results.map(m => (
-              <div key={m.id} className="msg result" onClick={() => { if (m.channel_id !== channel.id) onOpenChannel(m.channel_id); setResults(null); setSearchQ('') }}>
-                <Avatar profile={profiles[m.user_id]} name="?" />
-                <div className="msg-body">
-                  <div className="msg-head">
-                    <b className="msg-author">{m.user_id === me.id ? 'You' : (profiles[m.user_id]?.username || 'Unknown')}</b>
-                    <span className="time" title={new Date(m.created_at).toLocaleString()}>{new Date(m.created_at).toLocaleString()}</span>
+            {results.map(m => {
+              const resCh = channelsById[m.channel_id]
+              const resOtherId = resCh?.is_dm ? String(resCh.name || '').split('_').find(id => id !== me.id) : null
+              const resChName = resCh
+                ? (resCh.is_dm
+                    ? (profiles[resOtherId]?.username || 'Direct message')
+                    : `${resCh.is_private ? '🔒' : '👥'} ${displayName(resCh)}`)
+                : ''
+              return (
+                <div key={m.id} className="msg result" onClick={() => { if (m.channel_id !== channel.id) onOpenChannel(m.channel_id); setResults(null); setSearchQ('') }}>
+                  <Avatar profile={profiles[m.user_id]} name="?" />
+                  <div className="msg-body">
+                    <div className="msg-head">
+                      <b className="msg-author">{m.user_id === me.id ? 'You' : (profiles[m.user_id]?.username || 'Unknown')}</b>
+                      {resChName && <span className="search-channel">in {resChName}</span>}
+                      <span className="time" title={new Date(m.created_at).toLocaleString()}>{new Date(m.created_at).toLocaleString()}</span>
+                    </div>
+                    <div className="msg-text">{m.content}</div>
                   </div>
-                  <div className="msg-text">{m.content}</div>
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         ) : (
           <div className="messages">
@@ -464,7 +482,7 @@ export default function Chat({ channel, title, me, profiles, online, onOpenChann
         <form className="composer" onSubmit={onSubmit}>
           <input type="file" ref={fileRef} hidden onChange={upload} />
           <button type="button" className="icon-btn" onClick={() => fileRef.current?.click()} disabled={uploading} title="Attach file">{uploading ? '⏳' : '📎'}</button>
-          <textarea rows={1} placeholder={`Message ${title}  (Enter to send, Shift+Enter for new line)`} value={text}
+          <textarea rows={1} placeholder={`Message ${chatTitle}  (Enter to send, Shift+Enter for new line)`} value={text}
             onChange={e => onType(e.target.value)} onKeyDown={onKey} />
           <button className="primary send" disabled={!text.trim()}>Send</button>
         </form>
