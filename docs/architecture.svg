@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 690" width="100%" role="img" aria-labelledby="title desc">
+  <title id="title">Slackly architecture</title>
+  <desc id="desc">Browser loads the React app from Cloudflare Pages, talks directly to Supabase, and calls the Cloudflare Worker for AI summaries; the Worker verifies the user with Supabase Auth, reads messages through RLS with the user's token, and calls Anthropic.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748b"/>
+    </marker>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f1115"/>
+      <stop offset="1" stop-color="#171a21"/>
+    </linearGradient>
+    <style>
+      .box { fill: #1e222b; stroke: #6c5ce7; stroke-width: 2; rx: 14; }
+      .group { fill: none; stroke: #475569; stroke-width: 2; stroke-dasharray: 7 5; rx: 18; }
+      .sub { fill: #171a21; stroke: #475569; stroke-width: 1.5; rx: 10; }
+      .t { fill: #e8eaf0; font: 600 17px Inter, system-ui, sans-serif; }
+      .title { fill: #e8eaf0; font: 700 24px Inter, system-ui, sans-serif; }
+      .ts { fill: #e8eaf0; font: 600 15px Inter, system-ui, sans-serif; }
+      .s { fill: #8b93a7; font: 13px Inter, system-ui, sans-serif; }
+      .lbl { fill: #a8b3c7; font: 12px Inter, system-ui, sans-serif; paint-order: stroke; stroke: #0f1115; stroke-width: 5px; stroke-linejoin: round; }
+      .edge { fill: none; stroke: #64748b; stroke-width: 2; marker-end: url(#arrow); }
+      .dash { stroke-dasharray: 6 5; }
+      .work { stroke: #f59e0b; }
+      .ai { stroke: #22c55e; }
+    </style>
+  </defs>
+
+  <rect width="1320" height="690" fill="url(#bg)"/>
+  <text x="36" y="42" class="title">Slackly — architecture</text>
+  <text x="36" y="66" class="s">Publishable key in the browser only · secret keys stay in Supabase / Cloudflare</text>
+
+  <!-- Browser -->
+  <rect class="box" x="30" y="220" width="190" height="140"/>
+  <text x="50" y="256" class="t">Browser</text>
+  <text x="50" y="282" class="s">React 18 + Vite UI</text>
+  <text x="50" y="304" class="s">Auth session, chat, uploads</text>
+  <text x="50" y="326" class="s">Google OAuth callback</text>
+  <text x="50" y="346" class="s">Profile settings</text>
+
+  <!-- Cloudflare Pages -->
+  <rect class="box" x="300" y="90" width="220" height="125"/>
+  <text x="320" y="126" class="t">Cloudflare Pages</text>
+  <text x="320" y="152" class="s">Static host for dist/</text>
+  <text x="320" y="174" class="s">Env: VITE_* vars</text>
+  <text x="320" y="196" class="s">Custom domain / pages.dev</text>
+
+  <!-- Cloudflare Worker -->
+  <rect class="box" x="300" y="410" width="230" height="160" stroke="#f59e0b"/>
+  <text x="320" y="446" class="t">Cloudflare Worker</text>
+  <text x="320" y="472" class="s">POST /summarize</text>
+  <text x="320" y="494" class="s">CORS · token check</text>
+  <text x="320" y="516" class="s">10 summaries/user/hour</text>
+  <text x="320" y="538" class="s">KV or in-memory fallback</text>
+  <text x="320" y="560" class="s">Secret: ANTHROPIC_API_KEY</text>
+
+  <!-- Supabase group -->
+  <rect class="group" x="700" y="80" width="370" height="460"/>
+  <text x="724" y="112" class="t">Supabase</text>
+
+  <rect class="sub" x="724" y="130" width="322" height="72"/>
+  <text x="742" y="158" class="ts">Auth</text>
+  <text x="742" y="181" class="s">Email + Google · access tokens</text>
+
+  <rect class="sub" x="724" y="218" width="322" height="92"/>
+  <text x="742" y="246" class="ts">Postgres</text>
+  <text x="742" y="269" class="s">RLS via is_channel_member()</text>
+  <text x="742" y="291" class="s">messages · reactions · profiles</text>
+
+  <rect class="sub" x="724" y="326" width="322" height="72"/>
+  <text x="742" y="354" class="ts">Realtime</text>
+  <text x="742" y="377" class="s">messages · presence · typing</text>
+
+  <rect class="sub" x="724" y="414" width="322" height="72"/>
+  <text x="742" y="442" class="ts">Storage</text>
+  <text x="742" y="465" class="s">attachments · avatars (public read)</text>
+
+  <!-- Anthropic -->
+  <rect class="box" x="1130" y="420" width="160" height="140" stroke="#22c55e"/>
+  <text x="1150" y="456" class="t">Anthropic</text>
+  <text x="1150" y="482" class="s">Messages API</text>
+  <text x="1150" y="504" class="s">5-bullet</text>
+  <text x="1150" y="526" class="s">channel summary</text>
+
+  <!-- edges -->
+  <!-- Pages serves the app -->
+  <path class="edge" d="M 300 155 C 205 155, 125 165, 125 216"/>
+  <text x="168" y="144" class="lbl">serves app</text>
+
+  <!-- Browser <-> Supabase direct (data plane) -->
+  <path class="edge" d="M 220 285 L 696 285"/>
+  <text x="315" y="272" class="lbl">Auth + data + uploads (RLS)</text>
+  <path class="edge dash" d="M 700 362 C 560 366, 400 350, 224 338"/>
+  <text x="318" y="372" class="lbl">Realtime events</text>
+
+  <!-- Browser -> Worker -->
+  <path class="edge work" d="M 180 360 C 180 405, 235 440, 298 448"/>
+  <text x="34" y="390" class="lbl">POST /summarize</text>
+  <text x="34" y="406" class="lbl">+ Bearer token</text>
+
+  <!-- Worker -> Auth -->
+  <path class="edge work" d="M 530 452 C 610 452, 625 166, 720 166"/>
+  <text x="556" y="236" class="lbl">verify token</text>
+
+  <!-- Worker -> Postgres -->
+  <path class="edge work" d="M 530 482 C 595 482, 640 286, 720 286"/>
+  <text x="558" y="498" class="lbl">REST as user (RLS)</text>
+
+  <!-- Worker -> Anthropic -->
+  <path class="edge ai" d="M 530 548 C 720 648, 960 648, 1126 520"/>
+  <text x="708" y="632" class="lbl">last 100 messages → Messages API</text>
+</svg>

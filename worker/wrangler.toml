@@ -1,0 +1,27 @@
+# Cloudflare Worker configuration for Slackly AI channel summaries.
+# Before deploying, replace the three placeholder values below with your real
+# project settings and run `node check-config.mjs` (or `npm run check`).
+name = "slackly-summarizer"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+# 1) Your Supabase project URL (Project Settings -> API -> Project URL).
+SUPABASE_URL = "https://your-project-ref.supabase.co"
+# 2) Your Supabase publishable/anon key (never put a service_role or secret key here).
+SUPABASE_PUBLISHABLE_KEY = "sb_publishable_your-key"
+# 3) Exact origin of your Cloudflare Pages app (no trailing slash).
+#    Comma-separated origins are supported (e.g. Pages URL + http://localhost:5173).
+ALLOWED_ORIGIN = "https://your-app.pages.dev"
+# Optional Anthropic model override; defaults to claude-haiku-5-5.
+ANTHROPIC_MODEL = "claude-haiku-5-5"
+
+# Required secret (set via CLI, never stored in this file):
+#   npx wrangler secret put ANTHROPIC_API_KEY
+
+# Optional: bind a Workers KV namespace for rate limits shared across isolates.
+# Create it with `npx wrangler kv namespace create RATE_LIMIT_KV`, then paste
+# the returned id below. If omitted, the Worker uses an in-memory fallback.
+# [[kv_namespaces]]
+# binding = "RATE_LIMIT_KV"
+# id = "your-kv-namespace-id"
