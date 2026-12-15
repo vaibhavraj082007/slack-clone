@@ -2,36 +2,46 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '../supabaseClient'
 import { renderText } from '../utils/renderText.jsx'
 import Avatar from './Avatar.jsx'
+import DateSeparator, { sameDay } from './DateSeparator.jsx'
 import Toast from './Toast.jsx'
 
 const EMOJIS = ['👍', '❤️', '😂', '🎉', '👀', '🚀']
+const FIVE_MIN_MS = 5 * 60 * 1000
 const fmtTime = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-const fmtDay = iso => new Date(iso).toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' })
 const isImage = url => /\.(png|jpe?g|gif|webp|svg)(\?|$)/i.test(url || '')
+
+function isGroupedMessage(prev, curr) {
+  if (!prev || !curr) return false
+  if (prev.user_id !== curr.user_id) return false
+  if (!sameDay(prev.created_at, curr.created_at)) return false
+  return Math.abs(new Date(curr.created_at) - new Date(prev.created_at)) <= FIVE_MIN_MS
+}
 
 // Top-level (not defined inside Chat) so typing in the edit box does not
 // remount the message and lose focus on every keystroke.
-function Message({ m, inThread = false, ctx }) {
+function Message({ m, inThread = false, grouped: isGrouped = false, ctx }) {
   const {
-    me, profiles, online, reactions, repliesOf,
+    me, profiles, reactions, repliesOf,
     editId, editText, setEditText, startEdit, cancelEdit, saveEdit,
     pickerFor, setPickerFor, toggleReaction, setThread, del,
   } = ctx
   const author = profiles[m.user_id]
-  const grouped = {}
-  reactions.filter(r => r.message_id === m.id).forEach(r => { (grouped[r.emoji] ||= []).push(r.user_id) })
+  const groupedReactions = {}
+  reactions.filter(r => r.message_id === m.id).forEach(r => { (groupedReactions[r.emoji] ||= []).push(r.user_id) })
   const replyCount = inThread ? 0 : repliesOf(m.id).length
   const editing = editId === m.id
+  const mine = m.user_id === me.id
   return (
-    <div className={'msg' + (m.pending ? ' pending' : '') + (editing ? ' editing' : '')}>
-      <Avatar profile={author} name="?" />
-      <div className="msg-body">
-        <div className="msg-head">
-          <b>{author?.username || 'Unknown'}</b>
-          {online.has(m.user_id) && <i className="dot on" />}
-          <span className="time">{fmtTime(m.created_at)}</span>
-          {m.edited_at && <span className="edited">(edited)</span>}
-        </div>
+    <div className={'msg ' + (mine ? 'msg-mine' : 'msg-other') + (isGrouped ? ' msg-grouped' : '') + (m.pending ? ' pending' : '') + (editing ? ' editing' : '')}>
+      {!mine && (isGrouped ? <span className="avatar-spacer" aria-hidden="true" /> : <Avatar profile={author} name="?" />)}
+      <div className="msg-body" title={isGrouped ? new Date(m.created_at).toLocaleString() : undefined}>
+        {!isGrouped && (
+          <div className="msg-head">
+            <b className="msg-author">{mine ? 'You' : (author?.username || 'Unknown')}</b>
+            <span className="time" title={new Date(m.created_at).toLocaleString()}>{fmtTime(m.created_at)}</span>
+            {m.edited_at && <span className="edited" title={new Date(m.edited_at).toLocaleString()}>(edited)</span>}
+          </div>
+        )}
         {editing ? (
           <textarea className="edit-box" rows={2} autoFocus value={editText}
             onChange={e => setEditText(e.target.value)}
@@ -44,9 +54,12 @@ function Message({ m, inThread = false, ctx }) {
             ? <a href={m.file_url} target="_blank" rel="noreferrer"><img className="attach" src={m.file_url} alt={m.content} /></a>
             : <a className="file" href={m.file_url} target="_blank" rel="noreferrer">📎 {m.content}</a>
         ) : <div className="msg-text">{renderText(m.content)}</div>}
+        {isGrouped && m.edited_at && !editing && (
+          <span className="edited msg-edited-inline" title={new Date(m.edited_at).toLocaleString()}>(edited)</span>
+        )}
         {!editing && (
           <div className="reactions">
-            {Object.entries(grouped).map(([emoji, users]) => (
+            {Object.entries(groupedReactions).map(([emoji, users]) => (
               <button key={emoji} className={'chip' + (users.includes(me.id) ? ' mine' : '')} onClick={() => toggleReaction(m.id, emoji)}>
                 {emoji} {users.length}
               </button>
@@ -342,20 +355,28 @@ export default function Chat({ channel, title, me, profiles, online, onOpenChann
     .filter(p => (p.username || '').toLowerCase().includes(inviteQ.toLowerCase()))
     .slice(0, 8)
 
+  const dmOtherId = channel.is_dm ? String(channel.name || '').split('_').find(id => id !== me.id) : null
+  const onlineCount = members.filter(p => online.has(p.id)).length
+
   const msgCtx = {
-    me, profiles, online, reactions, repliesOf,
+    me, profiles, reactions, repliesOf,
     editId, editText, setEditText, startEdit, cancelEdit, saveEdit,
     pickerFor, setPickerFor, toggleReaction, setThread, del,
   }
 
-  let lastDay = null
   return (
     <div className="chat-wrap">
       <section className="chat">
         <header className="chat-head">
           <div className="head-left">
-            <h2>{channel.is_private && !channel.is_dm ? '🔒 ' : ''}{title}</h2>
-            <button className="chip" title="Channel members" onClick={() => setShowMembers(s => !s)}>👥 {members.length}</button>
+            <h2>
+              {channel.is_private && !channel.is_dm ? '🔒 ' : ''}
+              {channel.is_dm && <i className={'dot' + (online.has(dmOtherId) ? ' on' : '')} title={online.has(dmOtherId) ? 'Online' : 'Offline'} />}
+              {title}
+            </h2>
+            <button className="chip" title={channel.is_dm ? 'Channel members' : `${onlineCount} online · ${members.length} members`} onClick={() => setShowMembers(s => !s)}>
+              {!channel.is_dm && <i className={'dot' + (onlineCount > 0 ? ' on' : '')} />}👥 {members.length}
+            </button>
             {canInvite && (
               <button className="chip" onClick={() => { setShowMembers(true); setTimeout(() => inviteRef.current?.focus(), 0) }}>＋ Invite</button>
             )}
@@ -401,7 +422,10 @@ export default function Chat({ channel, title, me, profiles, online, onOpenChann
               <div key={m.id} className="msg result" onClick={() => { if (m.channel_id !== channel.id) onOpenChannel(m.channel_id); setResults(null); setSearchQ('') }}>
                 <Avatar profile={profiles[m.user_id]} name="?" />
                 <div className="msg-body">
-                  <div className="msg-head"><b>{profiles[m.user_id]?.username}</b><span className="time">{new Date(m.created_at).toLocaleString()}</span></div>
+                  <div className="msg-head">
+                    <b className="msg-author">{m.user_id === me.id ? 'You' : (profiles[m.user_id]?.username || 'Unknown')}</b>
+                    <span className="time" title={new Date(m.created_at).toLocaleString()}>{new Date(m.created_at).toLocaleString()}</span>
+                  </div>
                   <div className="msg-text">{m.content}</div>
                 </div>
               </div>
@@ -421,13 +445,14 @@ export default function Chat({ channel, title, me, profiles, online, onOpenChann
             {!loading && !loadError && topLevel.length === 0 && (
               <div className="empty small-empty">This is the very beginning of <b>{title}</b>. Say hello! 👋</div>
             )}
-            {topLevel.map(m => {
-              const day = fmtDay(m.created_at)
-              const showDay = day !== lastDay; lastDay = day
+            {topLevel.map((m, idx) => {
+              const prev = topLevel[idx - 1]
+              const showDay = !prev || !sameDay(prev.created_at, m.created_at)
+              const grouped = isGroupedMessage(prev, m)
               return (
                 <div key={m.id}>
-                  {showDay && <div className="day"><span>{day}</span></div>}
-                  <Message m={m} ctx={msgCtx} />
+                  {showDay && <DateSeparator iso={m.created_at} />}
+                  <Message m={m} grouped={grouped} ctx={msgCtx} />
                 </div>
               )
             })}
@@ -451,7 +476,9 @@ export default function Chat({ channel, title, me, profiles, online, onOpenChann
           <div className="messages">
             <Message m={threadRoot} inThread ctx={msgCtx} />
             <div className="day"><span>{repliesOf(threadRoot.id).length} replies</span></div>
-            {repliesOf(threadRoot.id).map(r => <Message key={r.id} m={r} inThread ctx={msgCtx} />)}
+            {repliesOf(threadRoot.id).map((r, idx, arr) => (
+              <Message key={r.id} m={r} inThread grouped={isGroupedMessage(arr[idx - 1], r)} ctx={msgCtx} />
+            ))}
           </div>
           <form className="composer" onSubmit={e => { e.preventDefault(); const c = threadText; setThreadText(''); send({ content: c, parentId: threadRoot.id }) }}>
             <textarea rows={1} placeholder="Reply…" value={threadText} onChange={e => setThreadText(e.target.value)}
