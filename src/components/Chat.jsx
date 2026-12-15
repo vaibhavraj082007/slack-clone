@@ -115,9 +115,6 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
   const [editText, setEditText] = useState('')
   const [showMembers, setShowMembers] = useState(false)
   const [inviteQ, setInviteQ] = useState('')
-  const [summary, setSummary] = useState(null)
-  const [summaryLoading, setSummaryLoading] = useState(false)
-  const [showSummary, setShowSummary] = useState(false)
   const [localToast, setLocalToast] = useState(null)
   const bottomRef = useRef(null)
   const typingChan = useRef(null)
@@ -133,13 +130,12 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
   useEffect(() => {
     const onKey = e => {
       if (e.key !== 'Escape') return
-      if (showSummary) setShowSummary(false)
-      else if (showMembers) setShowMembers(false)
+      if (showMembers) setShowMembers(false)
       else if (pickerFor) setPickerFor(null)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [showSummary, showMembers, pickerFor])
+  }, [showMembers, pickerFor])
 
   const markRead = useCallback(() => {
     supabase.from('channel_members').update({ last_read_at: new Date().toISOString() })
@@ -306,45 +302,6 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
     setEditId(null); setEditText('')
   }
 
-  async function summarize() {
-    const url = import.meta.env.VITE_WORKER_URL
-    if (!url) return notify('AI summaries are not configured yet. Ask your admin to set VITE_WORKER_URL.')
-    setSummaryLoading(true)
-    try {
-      const { data } = await supabase.auth.getSession()
-      if (!data?.session) throw new Error('Your session expired. Please log in again.')
-      const res = await fetch(url.replace(/\/$/, '') + '/summarize', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${data.session.access_token}`,
-        },
-        body: JSON.stringify({ channelId: channel.id }),
-      })
-      const payload = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        const friendly = {
-          401: 'Your session expired. Please log in again.',
-          403: 'You need to be a member of this channel.',
-          429: 'Summary limit reached. Try again in an hour.',
-        }
-        throw new Error(friendly[res.status] || payload.error || 'The summary service is unavailable right now.')
-      }
-      const bullets = Array.isArray(payload.summary)
-        ? payload.summary
-        : String(payload.summary || '').split('\n').filter(Boolean)
-      setSummary(bullets.length ? bullets : ['No summary available for this channel yet.'])
-      setShowSummary(true)
-    } catch (err) {
-      const message = err instanceof TypeError
-        ? 'Could not reach the summary service. Check your connection and try again.'
-        : (err.message || 'Could not create a summary right now.')
-      notify(message)
-    } finally {
-      setSummaryLoading(false)
-    }
-  }
-
   async function search(e) {
     e.preventDefault()
     if (!searchQ.trim()) return setResults(null)
@@ -389,9 +346,6 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
               <button className="chip" onClick={() => { setShowMembers(true); setTimeout(() => inviteRef.current?.focus(), 0) }}>＋ Invite</button>
             )}
             {!channel.is_dm && members.some(m => m.id === me.id) && <button className="chip" onClick={onLeave}>Leave</button>}
-            <button className="chip accent" disabled={summaryLoading} onClick={summarize} title="Get a short AI summary of recent messages">
-              {summaryLoading ? '✨ Summarizing…' : '✨ Summarize chat'}
-            </button>
           </div>
           <form onSubmit={search} className="search">
             <input placeholder="Search messages…" value={searchQ} onChange={e => { setSearchQ(e.target.value); if (!e.target.value) setResults(null) }} />
@@ -507,16 +461,6 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
       )}
 
       <Toast toast={localToast} onDismiss={() => setLocalToast(null)} />
-
-      {showSummary && summary && (
-        <div className="overlay" onClick={() => setShowSummary(false)}>
-          <div className="modal summary" onClick={e => e.stopPropagation()}>
-            <div className="modal-head"><h3>✨ Channel summary</h3><button className="icon-btn" onClick={() => setShowSummary(false)}>✕</button></div>
-            <p className="muted small">From the last 100 messages in {title}</p>
-            <ul>{summary.map((b, i) => <li key={i}>{b}</li>)}</ul>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
