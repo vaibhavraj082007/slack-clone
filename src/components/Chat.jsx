@@ -16,6 +16,12 @@ const FIVE_MIN_MS = 5 * 60 * 1000
 const fmtTime = iso => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 const isImage = url => /\.(png|jpe?g|gif|webp|svg)(\?|$)/i.test(url || '')
 
+function autoGrow(el) {
+  if (!el) return
+  el.style.height = 'auto'
+  el.style.height = Math.min(el.scrollHeight, 140) + 'px'
+}
+
 function isGroupedMessage(prev, curr) {
   if (!prev || !curr) return false
   if (prev.user_id !== curr.user_id) return false
@@ -52,6 +58,7 @@ function Message({ m, inThread = false, grouped: isGrouped = false, ctx }) {
           <textarea className="edit-box" rows={2} autoFocus value={editText}
             onChange={e => setEditText(e.target.value)}
             onKeyDown={e => {
+              if (e.nativeEvent?.isComposing) return
               if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); saveEdit(m) }
               if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancelEdit() }
             }} />
@@ -66,11 +73,22 @@ function Message({ m, inThread = false, grouped: isGrouped = false, ctx }) {
         {!editing && (
           <div className="reactions">
             {Object.entries(groupedReactions).map(([emoji, users]) => (
-              <button key={emoji} className={'chip' + (users.includes(me.id) ? ' mine' : '')} onClick={() => toggleReaction(m.id, emoji)}>
+              <button
+                key={emoji}
+                type="button"
+                className={'chip' + (users.includes(me.id) ? ' mine' : '')}
+                aria-label={`${emoji} reaction, ${users.length}`}
+                aria-pressed={users.includes(me.id)}
+                onClick={() => toggleReaction(m.id, emoji)}
+              >
                 {emoji} {users.length}
               </button>
             ))}
-            {replyCount > 0 && <button className="chip link" onClick={() => setThread(m)}>💬 {replyCount} {replyCount === 1 ? 'reply' : 'replies'}</button>}
+            {replyCount > 0 && (
+              <button type="button" className="chip link" onClick={() => setThread(m)}>
+                💬 {replyCount} {replyCount === 1 ? 'reply' : 'replies'}
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -78,17 +96,21 @@ function Message({ m, inThread = false, grouped: isGrouped = false, ctx }) {
         <div className="msg-actions">
           {editing ? (
             <>
-              <button title="Save (Enter)" onClick={() => saveEdit(m)}>💾</button>
-              <button title="Cancel (Esc)" onClick={cancelEdit}>✕</button>
+              <button type="button" title="Save (Enter)" aria-label="Save edit" onClick={() => saveEdit(m)}>💾</button>
+              <button type="button" title="Cancel (Esc)" aria-label="Cancel edit" onClick={cancelEdit}>✕</button>
             </>
           ) : (
             <>
-              <button title="React" onClick={() => setPickerFor(pickerFor === m.id ? null : m.id)}>😊</button>
-              {!inThread && <button title="Reply in thread" onClick={() => setThread(m)}>💬</button>}
-              {m.user_id === me.id && <button title="Edit" onClick={() => startEdit(m)}>✏️</button>}
-              {m.user_id === me.id && <button title="Delete" onClick={() => del(m.id)}>🗑</button>}
+              <button type="button" title="React" aria-label="React to message" onClick={() => setPickerFor(pickerFor === m.id ? null : m.id)}>😊</button>
+              {!inThread && <button type="button" title="Reply in thread" aria-label="Reply in thread" onClick={() => setThread(m)}>💬</button>}
+              {m.user_id === me.id && <button type="button" title="Edit" aria-label="Edit message" onClick={() => startEdit(m)}>✏️</button>}
+              {m.user_id === me.id && <button type="button" title="Delete" aria-label="Delete message" onClick={() => del(m.id)}>🗑</button>}
               {pickerFor === m.id && (
-                <div className="picker">{EMOJIS.map(e => <button key={e} onClick={() => toggleReaction(m.id, e)}>{e}</button>)}</div>
+                <div className="picker">
+                  {EMOJIS.map(e => (
+                    <button key={e} type="button" aria-label={`React with ${e}`} onClick={() => toggleReaction(m.id, e)}>{e}</button>
+                  ))}
+                </div>
               )}
             </>
           )}
@@ -117,6 +139,9 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
   const [inviteQ, setInviteQ] = useState('')
   const [localToast, setLocalToast] = useState(null)
   const bottomRef = useRef(null)
+  const threadBottomRef = useRef(null)
+  const composerRef = useRef(null)
+  const threadComposerRef = useRef(null)
   const typingChan = useRef(null)
   const lastTyping = useRef(0)
   const fileRef = useRef(null)
@@ -132,10 +157,11 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
       if (e.key !== 'Escape') return
       if (showMembers) setShowMembers(false)
       else if (pickerFor) setPickerFor(null)
+      else if (thread) setThread(null)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [showMembers, pickerFor])
+  }, [showMembers, pickerFor, thread])
 
   const markRead = useCallback(() => {
     supabase.from('channel_members').update({ last_read_at: new Date().toISOString() })
@@ -196,10 +222,18 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
 
   const topLevel = useMemo(() => messages.filter(m => !m.parent_id), [messages])
   const repliesOf = useCallback(id => messages.filter(m => m.parent_id === id), [messages])
-  // Keep the open thread's root in sync with edits / realtime updates.
-  const threadRoot = thread ? (messages.find(m => m.id === thread.id) || thread) : null
+  // Keep the open thread's root in sync with edits / realtime updates, and
+  // close the thread if its root message is deleted.
+  const threadRoot = thread ? (messages.find(m => m.id === thread.id) || null) : null
+  const threadReplyCount = threadRoot ? repliesOf(threadRoot.id).length : 0
 
+  useEffect(() => {
+    if (thread && !loading && !messages.some(m => m.id === thread.id)) setThread(null)
+  }, [thread, messages, loading])
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [topLevel.length, loading])
+  useEffect(() => {
+    if (threadRoot) threadBottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [threadRoot?.id, threadReplyCount])
 
   function onType(v) {
     setText(v)
@@ -228,11 +262,23 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
 
   function onSubmit(e) {
     e.preventDefault()
-    const c = text; setText('')
+    if (!text.trim()) return
+    const c = text
+    setText('')
+    if (composerRef.current) composerRef.current.style.height = 'auto'
     send({ content: c })
   }
   function onKey(e) {
+    if (e.nativeEvent?.isComposing) return
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onSubmit(e) }
+  }
+  function submitThreadReply(e) {
+    e.preventDefault()
+    if (!threadText.trim() || !threadRoot) return
+    const c = threadText
+    setThreadText('')
+    if (threadComposerRef.current) threadComposerRef.current.style.height = 'auto'
+    send({ content: c, parentId: threadRoot.id })
   }
 
   async function upload(e) {
@@ -339,22 +385,41 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
               {channel.is_dm && <i className={'dot' + (online.has(dmOtherId) ? ' on' : '')} title={online.has(dmOtherId) ? 'Online' : 'Offline'} />}
               {chatTitle}
             </h2>
-            <button className="chip" title={channel.is_dm ? 'Channel members' : `${onlineCount} online · ${members.length} members`} onClick={() => setShowMembers(s => !s)}>
+            <button type="button" className="chip" title={channel.is_dm ? 'Channel members' : `${onlineCount} online · ${members.length} members`} onClick={() => setShowMembers(s => !s)}>
               {!channel.is_dm && <i className={'dot' + (onlineCount > 0 ? ' on' : '')} />}👥 {members.length}
             </button>
             {canInvite && (
-              <button className="chip" onClick={() => { setShowMembers(true); setTimeout(() => inviteRef.current?.focus(), 0) }}>＋ Invite</button>
+              <button type="button" className="chip" onClick={() => { setShowMembers(true); setTimeout(() => inviteRef.current?.focus(), 0) }}>＋ Invite</button>
             )}
-            {!channel.is_dm && members.some(m => m.id === me.id) && <button className="chip" onClick={onLeave}>Leave</button>}
+            {!channel.is_dm && members.some(m => m.id === me.id) && <button type="button" className="chip" onClick={onLeave}>Leave</button>}
           </div>
-          <form onSubmit={search} className="search">
-            <input placeholder="Search messages…" value={searchQ} onChange={e => { setSearchQ(e.target.value); if (!e.target.value) setResults(null) }} />
+          <form onSubmit={search} className="search" role="search">
+            <input
+              placeholder="Search messages…"
+              aria-label="Search messages"
+              value={searchQ}
+              onChange={e => { setSearchQ(e.target.value); setResults(null) }}
+            />
+            {searchQ && (
+              <button
+                type="button"
+                className="search-clear icon-btn"
+                aria-label="Clear search"
+                title="Clear search"
+                onClick={() => { setSearchQ(''); setResults(null) }}
+              >
+                ✕
+              </button>
+            )}
           </form>
         </header>
 
         {showMembers && (
           <div className="members-panel">
-            <div className="members-title"><b>Members</b><button className="icon-btn" onClick={() => setShowMembers(false)}>✕</button></div>
+            <div className="members-title">
+              <b>Members</b>
+              <button type="button" className="icon-btn" onClick={() => setShowMembers(false)} aria-label="Close members" title="Close">✕</button>
+            </div>
             <div className="members-grid">
               {members.map(p => (
                 <div key={p.id} className="member"><Avatar profile={p} className="mini" /><span>{p.username}</span></div>
@@ -362,9 +427,9 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
             </div>
             {canInvite && (
               <div className="invite-box">
-                <input ref={inviteRef} placeholder="Invite by username…" value={inviteQ} onChange={e => setInviteQ(e.target.value)} />
+                <input ref={inviteRef} placeholder="Invite by username…" aria-label="Invite by username" value={inviteQ} onChange={e => setInviteQ(e.target.value)} />
                 {inviteOptions.map(p => (
-                  <button key={p.id} className="nav-item" onClick={() => { onInvite(p.id); setInviteQ('') }}>
+                  <button key={p.id} type="button" className="nav-item" onClick={() => { onInvite(p.id); setInviteQ('') }}>
                     <span className="nav-with-avatar"><Avatar profile={p} className="mini" /> {p.username}</span>
                     <span className="muted small">+ Invite</span>
                   </button>
@@ -379,7 +444,13 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
 
         {results ? (
           <div className="messages">
-            <div className="search-head">{results.length} result{results.length === 1 ? '' : 's'} for “{searchQ}” <button className="chip" onClick={() => { setResults(null); setSearchQ('') }}>Clear</button></div>
+            <div className="search-head">
+              <span>{results.length} result{results.length === 1 ? '' : 's'} for “{searchQ}”</span>
+              <button type="button" className="chip" onClick={() => { setResults(null); setSearchQ('') }}>Clear</button>
+            </div>
+            {results.length === 0 && (
+              <div className="empty small-empty">No messages matched “{searchQ}”. Try a different keyword.</div>
+            )}
             {results.map(m => {
               const resCh = channelsById[m.channel_id]
               const resOtherId = resCh?.is_dm ? String(resCh.name || '').split('_').find(id => id !== me.id) : null
@@ -389,17 +460,22 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
                     : `${resCh.is_private ? '🔒' : '👥'} ${displayName(resCh)}`)
                 : ''
               return (
-                <div key={m.id} className="msg result" onClick={() => { if (m.channel_id !== channel.id) onOpenChannel(m.channel_id); setResults(null); setSearchQ('') }}>
+                <button
+                  type="button"
+                  key={m.id}
+                  className="msg result"
+                  onClick={() => { setResults(null); setSearchQ(''); if (m.channel_id !== channel.id) onOpenChannel(m.channel_id) }}
+                >
                   <Avatar profile={profiles[m.user_id]} name="?" />
-                  <div className="msg-body">
-                    <div className="msg-head">
+                  <span className="msg-body">
+                    <span className="msg-head">
                       <b className="msg-author">{m.user_id === me.id ? 'You' : (profiles[m.user_id]?.username || 'Unknown')}</b>
                       {resChName && <span className="search-channel">in {resChName}</span>}
                       <span className="time" title={new Date(m.created_at).toLocaleString()}>{new Date(m.created_at).toLocaleString()}</span>
-                    </div>
-                    <div className="msg-text">{m.content}</div>
-                  </div>
-                </div>
+                    </span>
+                    <span className="msg-text">{m.content}</span>
+                  </span>
+                </button>
               )
             })}
           </div>
@@ -435,26 +511,57 @@ export default function Chat({ channel, title, me, profiles, online, channels = 
         <div className="typing">{typers.length > 0 && `${typers.join(', ')} ${typers.length > 1 ? 'are' : 'is'} typing…`}</div>
         <form className="composer" onSubmit={onSubmit}>
           <input type="file" ref={fileRef} hidden onChange={upload} />
-          <button type="button" className="icon-btn" onClick={() => fileRef.current?.click()} disabled={uploading} title="Attach file">{uploading ? '⏳' : '📎'}</button>
-          <textarea rows={1} placeholder={`Message ${chatTitle}  (Enter to send, Shift+Enter for new line)`} value={text}
-            onChange={e => onType(e.target.value)} onKeyDown={onKey} />
+          <button type="button" className="icon-btn attach-btn" onClick={() => fileRef.current?.click()} disabled={uploading} title="Attach file" aria-label="Attach file">
+            {uploading ? '⏳' : '📎'}
+          </button>
+          <textarea
+            ref={composerRef}
+            rows={1}
+            placeholder={`Message ${chatTitle}  (Enter to send, Shift+Enter for new line)`}
+            aria-label={`Message ${chatTitle}`}
+            value={text}
+            onChange={e => { onType(e.target.value); autoGrow(e.target) }}
+            onKeyDown={onKey}
+          />
           <button className="primary send" disabled={!text.trim()}>Send</button>
         </form>
       </section>
 
       {threadRoot && (
+        <button
+          type="button"
+          className="thread-backdrop"
+          aria-label="Close thread"
+          onClick={() => setThread(null)}
+        />
+      )}
+      {threadRoot && (
         <aside className="thread">
-          <header className="chat-head"><h3>Thread</h3><button className="icon-btn" onClick={() => setThread(null)}>✕</button></header>
+          <header className="chat-head">
+            <h3>Thread</h3>
+            <button type="button" className="icon-btn" onClick={() => setThread(null)} aria-label="Close thread" title="Close thread">✕</button>
+          </header>
           <div className="messages">
             <Message m={threadRoot} inThread ctx={msgCtx} />
-            <div className="day"><span>{repliesOf(threadRoot.id).length} replies</span></div>
+            <div className="day"><span>{threadReplyCount} {threadReplyCount === 1 ? 'reply' : 'replies'}</span></div>
             {repliesOf(threadRoot.id).map((r, idx, arr) => (
               <Message key={r.id} m={r} inThread grouped={isGroupedMessage(arr[idx - 1], r)} ctx={msgCtx} />
             ))}
+            <div ref={threadBottomRef} />
           </div>
-          <form className="composer" onSubmit={e => { e.preventDefault(); const c = threadText; setThreadText(''); send({ content: c, parentId: threadRoot.id }) }}>
-            <textarea rows={1} placeholder="Reply…" value={threadText} onChange={e => setThreadText(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit() } }} />
+          <form className="composer" onSubmit={submitThreadReply}>
+            <textarea
+              ref={threadComposerRef}
+              rows={1}
+              placeholder="Reply…"
+              aria-label="Reply in thread"
+              value={threadText}
+              onChange={e => { setThreadText(e.target.value); autoGrow(e.target) }}
+              onKeyDown={e => {
+                if (e.nativeEvent?.isComposing) return
+                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); e.target.form.requestSubmit() }
+              }}
+            />
             <button className="primary send" disabled={!threadText.trim()}>Reply</button>
           </form>
         </aside>

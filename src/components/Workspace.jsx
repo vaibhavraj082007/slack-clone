@@ -17,6 +17,7 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
   const [showNew, setShowNew] = useState(false)
   const [newName, setNewName] = useState('')
   const [isPrivate, setIsPrivate] = useState(false)
+  const [creating, setCreating] = useState(false)
   const [switcher, setSwitcher] = useState(false)
   const [switchQ, setSwitchQ] = useState('')
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -137,14 +138,10 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
   useEffect(() => {
     const onKey = e => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setSwitcher(s => !s); setSwitchQ('') }
-      if (e.key === 'Escape') setSwitcher(false)
+      if (e.key === 'Escape') { setSwitcher(false); setSidebarOpen(false) }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
-
-  const dmName = useCallback(async (c) => {
-    return c.name
   }, [])
 
   async function openChannel(c) {
@@ -162,16 +159,30 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
 
   async function createChannel(e) {
     e.preventDefault()
+    if (creating) return
     const name = normalizeChannelName(newName)
-    if (!name) return
+    if (!name) return showToast('Enter a channel name using letters, numbers, or dashes.')
+    setCreating(true)
     const { data, error } = await supabase.from('channels')
       .insert({ name, created_by: me.id, is_private: isPrivate }).select().single()
+    setCreating(false)
     if (error) return showToast(error.code === '23505' ? 'A channel with that name already exists.' : error.message)
     setChannels(prev => prev.some(c => c.id === data.id) ? prev : [...prev, data])
     setMemberships(prev => ({ ...prev, [data.id]: new Date().toISOString() }))
     setMembers([me.id])
     setNewName(''); setIsPrivate(false); setShowNew(false)
     setActiveId(data.id)
+  }
+
+  async function copyInviteLink() {
+    const link = window.location.origin
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable')
+      await navigator.clipboard.writeText(link)
+      showToast('Invite link copied to clipboard.', 'ok')
+    } catch {
+      showToast('Share this link with your team: ' + link, 'ok')
+    }
   }
 
   async function startDM(userId) {
@@ -186,7 +197,7 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
       const { error: dmErr } = await supabase.rpc('add_dm_member', { cid: data.id, uid: userId })
       if (dmErr) showToast(dmErr.message)
       existing = data
-      setChannels(prev => [...prev, data])
+      setChannels(prev => prev.some(c => c.id === data.id) ? prev : [...prev, data])
       setMemberships(prev => ({ ...prev, [data.id]: new Date().toISOString() }))
     }
     setActiveId(existing.id); setSidebarOpen(false)
@@ -246,10 +257,26 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
 
   return (
     <div className="app">
+      {sidebarOpen && (
+        <button
+          type="button"
+          className="sidebar-backdrop"
+          aria-label="Close sidebar"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
       <aside className={'sidebar' + (sidebarOpen ? ' open' : '')}>
         <div className="brand">
           <span>💬 Slackly</span>
-          <button className="icon-btn" onClick={toggleTheme} title="Toggle theme">{theme === 'dark' ? '☀️' : '🌙'}</button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={toggleTheme}
+            title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+          >
+            {theme === 'dark' ? '☀️' : '🌙'}
+          </button>
         </div>
         <button
           className="switch-btn"
@@ -262,15 +289,32 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
 
         <div className="section-head">
           <span>Group chats</span>
-          <button className="icon-btn" onClick={() => setShowNew(s => !s)} title="Create a new group chat">＋</button>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setShowNew(s => !s)}
+            title={showNew ? 'Close new channel form' : 'Create a new group chat'}
+            aria-label={showNew ? 'Close new channel form' : 'Create a new group chat'}
+          >
+            {showNew ? '✕' : '＋'}
+          </button>
         </div>
         {showNew && (
           <form className="new-channel" onSubmit={createChannel}>
-            <input autoFocus placeholder="new-channel-name" value={newName} onChange={e => setNewName(e.target.value)} />
-            <label className="private-check">
+            <input
+              autoFocus
+              placeholder="new-channel-name"
+              aria-label="New channel name"
+              maxLength={40}
+              value={newName}
+              onChange={e => setNewName(e.target.value)}
+            />
+            <label className="private-check" title="Only invited members can join">
               <input type="checkbox" checked={isPrivate} onChange={e => setIsPrivate(e.target.checked)} /> Private
             </label>
-            <button className="primary full">Create channel</button>
+            <button className="primary full" type="submit" disabled={creating}>
+              {creating ? 'Creating…' : 'Create channel'}
+            </button>
           </form>
         )}
         <nav>
@@ -282,40 +326,76 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
           ))}
         </nav>
 
-        <div className="section-head"><span>Private chats</span></div>
-        <nav>
-          {dms.map(c => {
-            const otherId = c.name.split('_').find(id => id !== me.id)
-            return (
-              <button key={c.id} className={'nav-item' + (c.id === activeId ? ' active' : '') + (unread[c.id] ? ' bold' : '')} onClick={() => openChannel(c)}>
-                <span className="nav-with-avatar"><Avatar profile={profiles[otherId]} name="?" className="mini" /> {label(c)}</span>
-                {unread[c.id] > 0 && <span className="badge">{unread[c.id]}</span>}
-              </button>
-            )
-          })}
-        </nav>
+        {dms.length > 0 && (
+          <>
+            <div className="section-head"><span>Private chats</span></div>
+            <nav>
+              {dms.map(c => {
+                const otherId = c.name.split('_').find(id => id !== me.id)
+                return (
+                  <button key={c.id} className={'nav-item' + (c.id === activeId ? ' active' : '') + (unread[c.id] ? ' bold' : '')} onClick={() => openChannel(c)}>
+                    <span className="nav-with-avatar"><Avatar profile={profiles[otherId]} name="?" className="mini" /> {label(c)}</span>
+                    {unread[c.id] > 0 && <span className="badge">{unread[c.id]}</span>}
+                  </button>
+                )
+              })}
+            </nav>
+          </>
+        )}
 
-        <div className="section-head"><span>Team members</span></div>
+        <div className="section-head">
+          <span>Team members</span>
+          <button
+            type="button"
+            className="icon-btn head-action"
+            onClick={copyInviteLink}
+            title="Copy invite link"
+            aria-label="Copy invite link"
+          >
+            🔗
+          </button>
+        </div>
         <nav className="people">
           {otherUsers.map(u => (
-            <button key={u.id} className="nav-item" onClick={() => startDM(u.id)} title="Send a direct message">
+            <button key={u.id} className="nav-item" onClick={() => startDM(u.id)} title={`Message ${u.username}`}>
               <span className="nav-with-avatar"><Avatar profile={u} className="mini" /><i className={'dot' + (online.has(u.id) ? ' on' : '')} /> {u.username}</span>
             </button>
           ))}
-          {otherUsers.length === 0 && <div className="muted small pad">Invite a friend to sign up!</div>}
+          {otherUsers.length === 0 && (
+            <button type="button" className="nav-item invite-row" onClick={copyInviteLink} title="Copy invite link">
+              <span>🔗 Invite a friend to sign up!</span>
+            </button>
+          )}
         </nav>
 
         <div className="me">
-          <button className="me-profile" onClick={() => setShowSettings(true)} title="Profile settings">
+          <button className="me-profile" onClick={() => setShowSettings(true)} title="Profile settings" aria-label="Open profile settings">
             <Avatar profile={myProfile} name={myProfile?.username || me.email} className="mini" />
             <span className="me-name"><i className="dot on" /> {myProfile?.username || me.email}</span>
           </button>
-          <button className="icon-btn" title="Log out" onClick={() => supabase.auth.signOut()}>⎋</button>
+          <button
+            type="button"
+            className="icon-btn"
+            title="Log out"
+            aria-label="Log out"
+            onClick={() => supabase.auth.signOut()}
+          >
+            ⎋
+          </button>
         </div>
       </aside>
 
       <main className="main">
-        <button className="hamburger icon-btn" onClick={() => setSidebarOpen(o => !o)}>☰</button>
+        <button
+          type="button"
+          className="hamburger icon-btn"
+          onClick={() => setSidebarOpen(o => !o)}
+          aria-label={sidebarOpen ? 'Close sidebar' : 'Open sidebar'}
+          aria-expanded={sidebarOpen}
+          title="Menu"
+        >
+          ☰
+        </button>
         {active ? (
           <Chat key={active.id} channel={active} title={label(active)} me={me} profiles={profiles} online={online}
                 channels={channels} members={memberProfiles} canInvite={canInvite} onInvite={inviteUser} onLeave={leaveChannel}
@@ -323,17 +403,37 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
                 onOpenChannel={id => { const c = channels.find(x => x.id === id); if (c) openChannel(c) }} />
         ) : loadError ? (
           <div className="empty">
-            <div className="load-state">
-              <div>Could not load workspace: {loadError}</div>
+            <div className="empty-card">
+              <div className="empty-art" aria-hidden="true">⚠️</div>
+              <h3>Could not load workspace</h3>
+              <p className="muted">{loadError}</p>
               <button className="primary" onClick={loadAll}>Retry</button>
             </div>
           </div>
         ) : loadingWorkspace ? (
           <div className="empty">Loading workspace…</div>
         ) : publicChannels.length === 0 && dms.length === 0 ? (
-          <div className="empty">No channels yet. Click ＋ next to Channels to create one.</div>
+          <div className="empty">
+            <div className="empty-card">
+              <div className="empty-art" aria-hidden="true">💬</div>
+              <h3>Start your first conversation</h3>
+              <p className="muted">Create a group chat and invite your team to start talking.</p>
+              <button
+                className="primary"
+                onClick={() => { setShowNew(true); setSidebarOpen(true) }}
+              >
+                ＋ New channel
+              </button>
+            </div>
+          </div>
         ) : (
-          <div className="empty">Pick a channel to start chatting.</div>
+          <div className="empty">
+            <div className="empty-card">
+              <div className="empty-art" aria-hidden="true">👈</div>
+              <h3>Pick a conversation</h3>
+              <p className="muted">Choose a channel or teammate from the sidebar to jump in.</p>
+            </div>
+          </div>
         )}
       </main>
 
@@ -341,7 +441,7 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
 
       {switcher && (
         <div className="overlay" onClick={() => setSwitcher(false)}>
-          <div className="switcher" onClick={e => e.stopPropagation()}>
+          <div className="switcher" role="dialog" aria-modal="true" aria-label="Jump to a channel or person" onClick={e => e.stopPropagation()}>
             <input autoFocus placeholder="Jump to a channel or person…" value={switchQ} onChange={e => setSwitchQ(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter' && switchResults[0]) { openChannel(switchResults[0]); setSwitcher(false) } }} />
             {switchResults.map(c => (
@@ -349,6 +449,9 @@ export default function Workspace({ session, theme, toggleTheme, profileSynced }
                 <span>{c.is_dm ? '@ ' : (c.is_private ? '🔒 ' : '👥 ')}{label(c)}</span>
               </button>
             ))}
+            {switchQ && switchResults.length === 0 && (
+              <div className="muted small pad">No chats or people match “{switchQ}”.</div>
+            )}
           </div>
         </div>
       )}
