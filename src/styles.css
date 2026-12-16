@@ -310,6 +310,7 @@ input:disabled, textarea:disabled { opacity: .6; }
 
 /* OTP */
 .otp-sub { line-height: 1.5; }
+.reset-info { margin: -4px 0 0; line-height: 1.45; }
 .otp-email { color: var(--text); font-weight: 700; overflow-wrap: anywhere; }
 .otp-input { width: 100%; text-align: center; font-size: 30px; font-weight: 800; letter-spacing: .36em; text-indent: .36em; padding: 12px 10px; border-radius: 13px; font-variant-numeric: tabular-nums; }
 .otp-input::placeholder { color: var(--muted); opacity: .35; font-weight: 600; }

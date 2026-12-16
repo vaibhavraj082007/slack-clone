@@ -7,10 +7,14 @@ import Workspace from './components/Workspace.jsx'
 // yet, so the workspace is not opened until the password step is finished.
 // Persisted so a refresh during the password step resumes there.
 const PENDING_PASSWORD_KEY = 'slackly_pending_password'
+// Set while a password-recovery code has been verified but the new password has
+// not been saved yet. Holds the account email (never a code or password) so a
+// refresh keeps the reset screen open instead of entering the workspace.
+const PENDING_RECOVERY_KEY = 'slackly_pending_recovery'
 const RECOVERY_HASH_RE = /(?:^|[#&])type=recovery(?:&|$)/
 
-function readPendingPassword() {
-  try { return localStorage.getItem(PENDING_PASSWORD_KEY) || '' } catch { return '' }
+function readStored(key) {
+  try { return localStorage.getItem(key) || '' } catch { return '' }
 }
 
 function hasRecoveryHash() {
@@ -27,7 +31,8 @@ function clearRecoveryHash() {
 
 export default function App() {
   const [session, setSession] = useState(undefined)
-  const [pendingPassword, setPendingPassword] = useState(readPendingPassword)
+  const [pendingPassword, setPendingPassword] = useState(() => readStored(PENDING_PASSWORD_KEY))
+  const [pendingRecovery, setPendingRecovery] = useState(() => readStored(PENDING_RECOVERY_KEY))
   const [recovery, setRecovery] = useState(hasRecoveryHash)
   const [profileSynced, setProfileSynced] = useState(false)
   const [theme, setTheme] = useState(() => {
@@ -43,11 +48,21 @@ export default function App() {
     setPendingPassword(value)
   }, [])
 
+  const updatePendingRecovery = useCallback(email => {
+    const value = email || ''
+    try {
+      if (value) localStorage.setItem(PENDING_RECOVERY_KEY, value)
+      else localStorage.removeItem(PENDING_RECOVERY_KEY)
+    } catch {}
+    setPendingRecovery(value)
+  }, [])
+
   const finishRecovery = useCallback(() => {
     clearRecoveryHash()
     updatePendingPassword('')
+    updatePendingRecovery('')
     setRecovery(false)
-  }, [updatePendingPassword])
+  }, [updatePendingPassword, updatePendingRecovery])
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -58,10 +73,14 @@ export default function App() {
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
-      // No session at startup means any saved "finish signup" marker is stale.
+      // No session at startup means any saved signup/recovery markers are stale.
       if (!data.session) {
-        try { localStorage.removeItem(PENDING_PASSWORD_KEY) } catch {}
+        try {
+          localStorage.removeItem(PENDING_PASSWORD_KEY)
+          localStorage.removeItem(PENDING_RECOVERY_KEY)
+        } catch {}
         setPendingPassword('')
+        setPendingRecovery('')
         if (hasRecoveryHash()) {
           clearRecoveryHash()
           setRecovery(false)
@@ -74,8 +93,12 @@ export default function App() {
         setRecovery(true)
       }
       if (event === 'SIGNED_OUT') {
-        try { localStorage.removeItem(PENDING_PASSWORD_KEY) } catch {}
+        try {
+          localStorage.removeItem(PENDING_PASSWORD_KEY)
+          localStorage.removeItem(PENDING_RECOVERY_KEY)
+        } catch {}
         setPendingPassword('')
+        setPendingRecovery('')
         setRecovery(false)
         clearRecoveryHash()
       }
@@ -107,9 +130,9 @@ export default function App() {
 
   if (session === undefined) return <div className="splash">Loading…</div>
   const toggleTheme = () => setTheme(t => (t === 'dark' ? 'light' : 'dark'))
-  // A pending password setup or an open recovery link keeps Login mounted even
-  // though a Supabase session already exists.
-  const workspaceReady = !!session && !pendingPassword && !recovery
+  // A pending password setup, an unfinished code recovery or an open recovery
+  // link keeps Login mounted even though a Supabase session already exists.
+  const workspaceReady = !!session && !pendingPassword && !pendingRecovery && !recovery
   return workspaceReady
     ? <Workspace key={session.user.id} session={session} theme={theme} toggleTheme={toggleTheme} profileSynced={profileSynced} />
     : <Login
@@ -117,6 +140,8 @@ export default function App() {
         toggleTheme={toggleTheme}
         pendingPassword={session ? pendingPassword : ''}
         onPendingPasswordChange={updatePendingPassword}
+        pendingRecovery={session ? pendingRecovery : ''}
+        onPendingRecoveryChange={updatePendingRecovery}
         recoveryMode={recovery && !!session}
         recoveryEmail={session?.user?.email || ''}
         onRecoveryDone={finishRecovery}

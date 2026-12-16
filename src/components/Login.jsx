@@ -3,6 +3,8 @@ import { supabase } from '../supabaseClient'
 import { passwordStrength } from '../utils/password.js'
 
 const RESEND_COOLDOWN = 60
+const RESET_MIN_PASSWORD = 8
+const RESET_CODE_MESSAGE = 'If an account exists for this email, we sent a 6-digit code.'
 const DRAFT_KEY = 'slackly_signup_draft'
 const DRAFT_MAX_AGE = 24 * 60 * 60 * 1000
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
@@ -105,10 +107,10 @@ function resendErrorMessage(err) {
 function passwordErrorMessage(err) {
   const msg = err?.message || ''
   if (isNetworkError(err)) return 'Could not reach the server. Check your connection and try again.'
-  if (/session missing|not authenticated|invalid jwt|jwt expired/i.test(msg)) return 'Your session has expired. Please request a new reset link.'
+  if (/session missing|not authenticated|invalid jwt|jwt expired/i.test(msg)) return 'Your session has expired. Please request a new reset code.'
   if (/rate limit|too many/i.test(msg) || err?.status === 429) return 'Too many attempts. Please wait a moment and try again.'
-  if (/different from the old|should be different/i.test(msg)) return "Choose a password you haven't used before."
-  if (/weak|easy to guess|pwned|leaked/i.test(msg)) return 'That password is too weak. Choose a stronger one.'
+  if (/different from the old|should be different/i.test(msg) || err?.code === 'same_password') return "Choose a password you haven't used before."
+  if (/weak|easy to guess|pwned|leaked/i.test(msg) || err?.code === 'weak_password') return 'That password is too weak. Choose a stronger one.'
   if (/characters/i.test(msg)) return msg
   return 'We could not save your password. Please try again.'
 }
@@ -122,12 +124,20 @@ function loginErrorMessage(err) {
   return msg || 'Could not log in. Please try again.'
 }
 
+function isUnknownAccountError(err) {
+  const msg = err?.message || ''
+  return (
+    err?.code === 'user_not_found' ||
+    /user.*not found|not found.*user|no user|no account|account.*not found|not registered|unregistered|does not exist/i.test(msg)
+  )
+}
+
 function resetErrorMessage(err) {
   const msg = err?.message || ''
   if (isNetworkError(err)) return 'Could not reach the server. Check your connection and try again.'
   if (err?.status === 429 || /rate limit|too many|security purposes/i.test(msg)) return 'Too many reset requests. Please wait a moment and try again.'
   if (/invalid.*email|email.*invalid|unable to validate email/i.test(msg)) return 'Enter a valid email address.'
-  return 'We could not send the reset email. Please try again.'
+  return 'We could not send the code. Please try again.'
 }
 
 function PasswordInput({ inputRef, name, placeholder, autoComplete, value, onChange, disabled, visible, onToggle, ariaLabel }) {
@@ -158,9 +168,9 @@ function PasswordInput({ inputRef, name, placeholder, autoComplete, value, onCha
   )
 }
 
-function StrengthMeter({ value }) {
+function StrengthMeter({ value, minLength = 6 }) {
   if (!value) {
-    return <p className="pw-hint">Use at least 6 characters. Longer passwords are harder to guess.</p>
+    return <p className="pw-hint">Use at least {minLength} characters. Longer passwords are harder to guess.</p>
   }
   const { score, label } = passwordStrength(value)
   return (
@@ -201,22 +211,27 @@ export default function Login({
   toggleTheme,
   pendingPassword = '',
   onPendingPasswordChange,
+  pendingRecovery = '',
+  onPendingRecoveryChange,
   recoveryMode = false,
   recoveryEmail = '',
   onRecoveryDone,
 }) {
   const googleEnabled = import.meta.env.VITE_ENABLE_GOOGLE === 'true'
   const [boot] = useState(() => {
+    // A verified code-recovery session resumes on the reset screen until its
+    // new password is saved (or the flow is cancelled/signed out).
+    if (pendingRecovery) return { mode: 'reset', step: 'name', draft: null, recoveryVerified: true }
     if (recoveryMode) return { mode: 'recovery', step: 'name', draft: null }
     if (pendingPassword) return { mode: 'signup', step: 'password', draft: null }
     const draft = readDraft()
     if (draft) return { mode: 'signup', step: draft.step, draft }
     return { mode: 'login', step: 'name', draft: null }
   })
-  const [mode, setMode] = useState(boot.mode) // login | signup | forgot | recovery
+  const [mode, setMode] = useState(boot.mode) // login | signup | forgot | reset | recovery
   const [signupStep, setSignupStep] = useState(boot.step) // name | email | otp | password
   const [name, setName] = useState(boot.draft?.name || '')
-  const [email, setEmail] = useState(pendingPassword || boot.draft?.email || '')
+  const [email, setEmail] = useState(pendingRecovery || pendingPassword || boot.draft?.email || '')
   const [password, setPassword] = useState('')
   const [showLoginPw, setShowLoginPw] = useState(false)
   const [otp, setOtp] = useState('')
@@ -224,7 +239,8 @@ export default function Login({
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showNewPw, setShowNewPw] = useState(false)
   const [showConfirmPw, setShowConfirmPw] = useState(false)
-  const [busy, setBusy] = useState('') // '' | login | google | sending | verifying | resending | saving | recovery | logout | reset
+  const [busy, setBusy] = useState('') // '' | login | google | sending | verifying | resending | saving | recovery | logout | reset | done
+  const [recoveryVerified, setRecoveryVerified] = useState(!!boot.recoveryVerified)
   const [cooldownUntil, setCooldownUntil] = useState(boot.step === 'otp' ? (boot.draft?.cooldownUntil || 0) : 0)
   const [now, setNow] = useState(() => Date.now())
   const [feedback, setFeedback] = useState(null)
@@ -235,6 +251,13 @@ export default function Login({
   const confirmRef = useRef(null)
   const loginPasswordRef = useRef(null)
   const selectEmail = useRef(false)
+  const codeRecoveryActiveRef = useRef(!!boot.recoveryVerified)
+  const successTimerRef = useRef(null)
+
+  // Clear the "Password changed" handoff timer if Login unmounts early.
+  useEffect(() => () => {
+    if (successTimerRef.current) clearTimeout(successTimerRef.current)
+  }, [])
 
   // Focus the first field for whichever screen/step is showing.
   useEffect(() => {
@@ -246,6 +269,8 @@ export default function Login({
       el = emailRef.current
     } else if (mode === 'recovery') {
       el = newPasswordRef.current
+    } else if (mode === 'reset') {
+      el = recoveryVerified ? newPasswordRef.current : otpRef.current
     }
     if (!el) return
     el.focus()
@@ -253,14 +278,18 @@ export default function Login({
       selectEmail.current = false
       el.select()
     }
-  }, [mode, signupStep])
+  }, [mode, signupStep, recoveryVerified])
 
   // A recovery link can arrive while the login screen is already mounted.
+  // verifyOtp({ type: 'recovery' }) also emits PASSWORD_RECOVERY; when that
+  // event comes from this code flow, keep the reset screen and its inputs.
   useEffect(() => {
     if (!recoveryMode) return
     clearDraft()
     if (mode === 'recovery') return
+    if (mode === 'reset' && codeRecoveryActiveRef.current) return
     setMode('recovery')
+    setRecoveryVerified(false)
     setFeedback(null)
     setNewPassword('')
     setConfirmPassword('')
@@ -312,6 +341,10 @@ export default function Login({
     if (onPendingPasswordChange) onPendingPasswordChange(value)
   }
 
+  function holdRecovery(value) {
+    if (onPendingRecoveryChange) onPendingRecoveryChange(value)
+  }
+
   function clearFeedback() {
     if (feedback) setFeedback(null)
   }
@@ -346,6 +379,7 @@ export default function Login({
     setConfirmPassword('')
     setShowNewPw(false)
     setShowConfirmPw(false)
+    setRecoveryVerified(false)
     setFeedback(null)
   }
 
@@ -527,14 +561,14 @@ export default function Login({
     }
   }
 
-  function validateNewPassword() {
+  function validateNewPassword(minLength = 6) {
     if (!newPassword) {
       setFeedback({ type: 'err', text: 'Enter a password to continue.' })
       newPasswordRef.current?.focus()
       return false
     }
-    if (newPassword.length < 6) {
-      setFeedback({ type: 'err', text: 'Password must be at least 6 characters.' })
+    if (newPassword.length < minLength) {
+      setFeedback({ type: 'err', text: `Password must be at least ${minLength} characters.` })
       newPasswordRef.current?.focus()
       return false
     }
@@ -649,20 +683,170 @@ export default function Login({
     setBusy('reset')
     setFeedback(null)
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(clean, { redirectTo: window.location.origin })
+      // The Reset Password email template sends a 6-digit code; no link or
+      // redirect settings are needed here.
+      const { error } = await supabase.auth.resetPasswordForEmail(clean)
       setBusy('')
-      if (error) {
+      if (error && !isUnknownAccountError(error)) {
         setFeedback({ type: 'err', text: resetErrorMessage(error) })
         return
       }
-      setFeedback({
-        type: 'ok',
-        text: `If an account exists for ${clean}, we've sent a link to reset your password. Check your inbox and spam folder.`,
-      })
+      // Same screen and message for every email so account existence is never
+      // revealed. Never pass redirectTo: the email template carries a code.
+      setOtp('')
+      setNewPassword('')
+      setConfirmPassword('')
+      setShowNewPw(false)
+      setShowConfirmPw(false)
+      setRecoveryVerified(false)
+      codeRecoveryActiveRef.current = false
+      setFeedback(null)
+      startCooldown()
+      setMode('reset')
     } catch (err) {
       setBusy('')
       setFeedback({ type: 'err', text: resetErrorMessage(err) })
     }
+  }
+
+  async function resendResetCode() {
+    if (busy || cooldown > 0 || recoveryVerified) return
+    const clean = email.trim()
+    if (!EMAIL_RE.test(clean)) {
+      setFeedback({ type: 'err', text: 'Enter a valid email address.' })
+      return
+    }
+    setBusy('resending')
+    setFeedback(null)
+    try {
+      // Supabase re-sends a recovery OTP by requesting recovery again.
+      const { error } = await supabase.auth.resetPasswordForEmail(clean)
+      setBusy('')
+      if (error && !isUnknownAccountError(error)) {
+        setFeedback({ type: 'err', text: resetErrorMessage(error) })
+        return
+      }
+      setOtp('')
+      startCooldown()
+      setFeedback(null)
+      focusField(otpRef)
+    } catch (err) {
+      setBusy('')
+      setFeedback({ type: 'err', text: resetErrorMessage(err) })
+    }
+  }
+
+  async function submitReset(e) {
+    e.preventDefault()
+    if (busy) return
+    const token = otp.replace(/\D/g, '')
+    const cleanEmail = email.trim()
+    const nextPassword = newPassword
+
+    if (!recoveryVerified) {
+      if (token.length === 0) {
+        setFeedback({ type: 'err', text: 'Enter the 6-digit code from your email.' })
+        otpRef.current?.focus()
+        return
+      }
+      if (token.length !== 6) {
+        setFeedback({ type: 'err', text: 'The code is 6 digits. Check your email and try again.' })
+        otpRef.current?.focus()
+        return
+      }
+    }
+    if (!validateNewPassword(RESET_MIN_PASSWORD)) return
+
+    setFeedback(null)
+
+    if (!recoveryVerified) {
+      setBusy('verifying')
+      // Keep the workspace closed as soon as verifyOtp creates a session.
+      codeRecoveryActiveRef.current = true
+      holdRecovery(cleanEmail)
+      let verifyErr = null
+      let noSession = false
+      try {
+        const { data, error } = await supabase.auth.verifyOtp({ email: cleanEmail, token, type: 'recovery' })
+        if (error) verifyErr = error
+        else if (!data?.session) {
+          noSession = true
+          verifyErr = new Error('No session was returned after verifying the code.')
+        }
+      } catch (err) {
+        verifyErr = err
+      }
+      if (verifyErr) {
+        codeRecoveryActiveRef.current = false
+        holdRecovery('')
+        setBusy('')
+        setFeedback({
+          type: 'err',
+          text: noSession
+            ? 'We verified your code, but could not start a session. Please try again or resend a new code.'
+            : verifyErrorMessage(verifyErr),
+        })
+        focusField(otpRef, true)
+        return
+      }
+      setRecoveryVerified(true)
+    }
+
+    // Keep the user on this screen until the new password is actually saved.
+    setBusy('saving')
+    try {
+      const { error } = await supabase.auth.updateUser({ password: nextPassword })
+      if (error) {
+        setBusy('')
+        setFeedback({ type: 'err', text: passwordErrorMessage(error) })
+        focusField(newPasswordRef)
+        return
+      }
+      setOtp('')
+      setNewPassword('')
+      setConfirmPassword('')
+      setShowNewPw(false)
+      setShowConfirmPw(false)
+      setFeedback({ type: 'ok', text: 'Password changed' })
+      setBusy('done')
+      if (successTimerRef.current) clearTimeout(successTimerRef.current)
+      successTimerRef.current = setTimeout(() => {
+        successTimerRef.current = null
+        codeRecoveryActiveRef.current = false
+        setBusy('')
+        if (onRecoveryDone) onRecoveryDone()
+        else holdRecovery('')
+      }, 900)
+    } catch (err) {
+      setBusy('')
+      setFeedback({ type: 'err', text: passwordErrorMessage(err) })
+      focusField(newPasswordRef)
+    }
+  }
+
+  async function cancelResetFlow() {
+    if (busy) return
+    setBusy('logout')
+    setFeedback(null)
+    if (successTimerRef.current) {
+      clearTimeout(successTimerRef.current)
+      successTimerRef.current = null
+    }
+    codeRecoveryActiveRef.current = false
+    // Local scope removes the session on this device even if offline.
+    try { await supabase.auth.signOut({ scope: 'local' }) } catch {}
+    holdRecovery('')
+    if (onRecoveryDone) onRecoveryDone()
+    setBusy('')
+    setOtp('')
+    setCooldownUntil(0)
+    setNewPassword('')
+    setConfirmPassword('')
+    setShowNewPw(false)
+    setShowConfirmPw(false)
+    setRecoveryVerified(false)
+    setMode('login')
+    setSignupStep('name')
   }
 
   async function submitRecovery(e) {
@@ -801,8 +985,8 @@ export default function Login({
         {mode === 'forgot' && (
           <>
             <div className="auth-head">
-              <h1>Reset your password</h1>
-              <p className="muted auth-sub">Enter the email for your account and we&apos;ll send you a link to choose a new password.</p>
+              <h1>Forgot your password?</h1>
+              <p className="muted auth-sub">Enter your email and we&apos;ll send you a 6-digit code to reset your password.</p>
             </div>
             <form onSubmit={submitForgot} noValidate>
               <input
@@ -819,15 +1003,98 @@ export default function Login({
                 disabled={!!busy}
                 onChange={e => { setEmail(e.target.value); clearFeedback() }}
               />
-              <button className="primary" type="submit" disabled={!!busy}>
-                {busy === 'reset' ? 'Sending…' : 'Send reset link'}
+              <button className="primary full" type="submit" disabled={!!busy}>
+                {busy === 'reset' ? 'Sending code…' : 'Send code'}
               </button>
             </form>
             <Feedback feedback={feedback} />
             <p className="muted small auth-footer">
               Remembered it?{' '}
-              <a href="#" onClick={e => { e.preventDefault(); backToLoginFromForgot() }}>Back to log in</a>
+              <a href="#" onClick={e => { e.preventDefault(); backToLoginFromForgot() }}>Back to login</a>
             </p>
+          </>
+        )}
+
+        {mode === 'reset' && (
+          <>
+            <div className="auth-head">
+              <h1>Reset your password</h1>
+              {recoveryVerified ? (
+                <p className="muted auth-sub otp-sub">
+                  Code verified for <strong className="otp-email">{email}</strong>. Choose a new password.
+                </p>
+              ) : (
+                <p className="muted auth-sub otp-sub">
+                  Enter the 6-digit code sent to <strong className="otp-email">{email}</strong>, then choose a new password.
+                </p>
+              )}
+            </div>
+            <p className="muted small reset-info" role="status">{RESET_CODE_MESSAGE}</p>
+            <form onSubmit={submitReset} noValidate>
+              {!recoveryVerified && (
+                <input
+                  ref={otpRef}
+                  className="otp-input"
+                  type="text"
+                  name="reset-code"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  placeholder="000000"
+                  aria-label="6-digit reset code"
+                  value={otp}
+                  disabled={!!busy}
+                  onChange={e => {
+                    setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))
+                    clearFeedback()
+                  }}
+                />
+              )}
+              <PasswordInput
+                inputRef={newPasswordRef}
+                name="new-password"
+                placeholder="New password (min 8 chars)"
+                ariaLabel="New password"
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={e => { setNewPassword(e.target.value); clearFeedback() }}
+                disabled={!!busy}
+                visible={showNewPw}
+                onToggle={() => setShowNewPw(v => !v)}
+              />
+              <PasswordInput
+                inputRef={confirmRef}
+                name="confirm-password"
+                placeholder="Confirm new password"
+                ariaLabel="Confirm new password"
+                autoComplete="new-password"
+                value={confirmPassword}
+                onChange={e => { setConfirmPassword(e.target.value); clearFeedback() }}
+                disabled={!!busy}
+                visible={showConfirmPw}
+                onToggle={() => setShowConfirmPw(v => !v)}
+              />
+              <StrengthMeter value={newPassword} minLength={RESET_MIN_PASSWORD} />
+              <MatchHint password={newPassword} confirm={confirmPassword} />
+              <button className="primary full" type="submit" disabled={!!busy}>
+                {busy === 'verifying' || busy === 'saving' ? 'Resetting…' : 'Reset password'}
+              </button>
+            </form>
+            <Feedback feedback={feedback} />
+            <div className="otp-actions">
+              {!recoveryVerified && (
+                <>
+                  <button type="button" className="text-btn" onClick={resendResetCode} disabled={!!busy || cooldown > 0}>
+                    {busy === 'resending' ? 'Sending…' : cooldown > 0 ? `Resend code in ${cooldown}s` : 'Resend code'}
+                  </button>
+                  <span className="otp-sep" aria-hidden="true">·</span>
+                </>
+              )}
+              <button type="button" className="text-btn" onClick={cancelResetFlow} disabled={!!busy}>
+                {busy === 'logout' ? 'Signing out…' : 'Back to login'}
+              </button>
+            </div>
           </>
         )}
 
